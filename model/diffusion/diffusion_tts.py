@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 from model.diffusion.diffusion_idql import IDQLDiffusion
 
 
-@dataclass
+@dataclass(frozen=True)
 class TFGParams:
     rho: float = 0.00
     mu: float = 0.00
@@ -50,25 +50,39 @@ class TTSDiffusion(IDQLDiffusion):
 
     def __init__(
         self,
+        n_grad_steps=None,
         *args,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        if n_grad_steps is None:
+            n_grad_steps = self.denoising_steps
+        self.n_grad_steps = n_grad_steps
         self.setup_params()
 
     def setup_params(self):
-        self.params_buffer = {}
-        self.zero_params = TFGParams(rho=0.0, mu=0.0, n_iter=1, n_recur=1)
-        for rho in [0.0, 0.02, 0.05, 0.1]:
-            for mu in [0.0, 0.02, 0.05, 0.1]:
-                for n_iter in [1, 2, 4]:
-                    for n_recur in [1, 2, 4]:
+        self.params_list = []
+        self.sorted_params = []
+        self.params_score = {}
+        self.zero_param = TFGParams(rho=0.0, mu=0.0, n_iter=1, n_recur=1)
+        for n_iter in [1, 2]:
+            for n_recur in [1]:
+                for rho in [0.0, 0.01, 0.05, 0.1, 0.2, 0.4]:
+                    for mu in [0.0, 0.01, 0.05, 0.1, 0.2, 0.4]:
                         params = TFGParams(rho=rho, mu=mu, n_iter=n_iter, n_recur=n_recur)
-                        self.params_buffer[params] = []
+                        self.params_score[params] = []
+                        self.params_list.append(params)
+                        self.sorted_params.append(params)
+        self.set_params(self.zero_param)
+    
+    def sort_params(self):
+        avg_scores = {k: sum(v)/len(v) if len(v) > 0 else -1 for k, v in self.params_score.items()}
+        self.sorted_params = sorted(self.params_list, key=lambda x: avg_scores[x], reverse=True)
+        log.info(f"Top 40 params: {self.sorted_params[:40]}, scores: {[avg_scores[p] for p in self.sorted_params[:40]]}")
 
     def set_params(self, params: TFGParams = None):
         if params is None:
-            params = self.zero_params
+            params = self.zero_param
         self.rho = params.rho
         self.mu = params.mu
         self.n_iter = params.n_iter
@@ -93,7 +107,7 @@ class TTSDiffusion(IDQLDiffusion):
         else:
             return grad(q.sum(), x0)[0]
     
-    def get_rho(self, t, index=None):
+    def get_rho(self, t, index=None, override: torch.Tensor=None):
         if self.use_ddim:
             if self.rho_schedule == 'decrease':    # beta_t
                 scheduler = 1 - self.ddim_alphas / self.ddim_alphas_prev
@@ -109,10 +123,14 @@ class TTSDiffusion(IDQLDiffusion):
             elif self.rho_schedule == 'constant':  # 1
                 scheduler = torch.ones_like(self.alphas_cumprod)
         cur_schedule = extract(scheduler, index, t.shape) if self.use_ddim else extract(scheduler, t, t.shape)
+        # allow per-sample override (shape [B])
+        if override is None:
+            factor = self.rho
+        else:
+            factor = override
+        return factor * cur_schedule * len(scheduler) / scheduler.sum()
 
-        return self.rho * cur_schedule * len(scheduler) / scheduler.sum()
-
-    def get_mu(self, t, index=None):
+    def get_mu(self, t, index=None, override: torch.Tensor=None):
         if self.use_ddim:
             if self.rho_schedule == 'decrease':    # beta_t
                 scheduler = 1 - self.ddim_alphas / self.ddim_alphas_prev
@@ -128,8 +146,12 @@ class TTSDiffusion(IDQLDiffusion):
             elif self.rho_schedule == 'constant':  # 1
                 scheduler = torch.ones_like(self.alphas_cumprod)
         cur_schedule = extract(scheduler, index, t.shape) if self.use_ddim else extract(scheduler, t, t.shape)
-
-        return self.mu * cur_schedule * len(scheduler) / scheduler.sum()
+        # allow per-sample override (shape [B])
+        if override is None:
+            factor = self.mu
+        else:
+            factor = override
+        return factor * cur_schedule * len(scheduler) / scheduler.sum()
     
     def pred_x0(self, x, t, cond, index=None, **kwargs):
         network_override = kwargs.pop('network_override', None)
@@ -211,51 +233,53 @@ class TTSDiffusion(IDQLDiffusion):
         x: torch.Tensor,
         t: torch.Tensor,
         cond: dict,
-        index: torch.Tensor,
+        index: torch.Tensor=None,
         **kwargs,
     ) -> torch.Tensor:
         
-        rho = self.get_rho(t, index)
-        mu = self.get_mu(t, index)
+        if (self.use_ddim and index[0].item() < self.denoising_steps - self.n_grad_steps) \
+            or (not self.use_ddim and t[0].item() > self.n_grad_steps):
+            return super().p_mean_var(x, t, cond, index=index, **kwargs)
+
+        # support per-sample rho/mu override via cond["rho"], cond["mu"]
+        override_rho = cond.get("rho", None)
+        override_mu = cond.get("mu", None)
+        rho = self.get_rho(t, index, override=override_rho).view(-1, *(1,) * (len(x.shape) - 1))
+        mu = self.get_mu(t, index, override=override_mu).view(-1, *(1,) * (len(x.shape) - 1))
+        
         if self.use_ddim:
-            alpha = extract(self.ddim_alphas, index, x.shape) 
-            alpha_prev = extract(self.ddim_alphas_prev, index, x.shape)
+            alpha_cumprod = extract(self.ddim_alphas, index, x.shape) 
+            alpha_cumprod_prev = extract(self.ddim_alphas_prev, index, x.shape)
         else:
-            alpha = extract(self.alphas_cumprod, t, x.shape)
-            alpha_prev = extract(self.alphas_cumprod_prev, t, x.shape)
+            alpha_cumprod = extract(self.alphas_cumprod, t, x.shape)
+            alpha_cumprod_prev = extract(self.alphas_cumprod_prev, t, x.shape)
 
         for recur_step in range(self.n_recur):
             # Compute guidance on x_t, and obtain Delta_t
-            if self.rho != 0.0:
-                with torch.enable_grad():
-                    x_g = x.clone().detach().requires_grad_()
-                    x0 = self.pred_x0(x_g, t, cond)
-                    logprobs = self.get_guidance(
-                        x0, return_logp=True, **kwargs)
-                    Delta_t = grad(logprobs.sum(), x_g)[0]
-                    Delta_t = rescale_grad(Delta_t, clip_scale=100, **kwargs)
-                    Delta_t = Delta_t * rho
+            with torch.enable_grad():
+                x_g = x.clone().detach().requires_grad_()
+                x0 = self.pred_x0(x_g, t, cond)
+                logprobs = self.get_guidance(
+                    x0, cond['state'], return_logp=True, **kwargs)
+                Delta_t = grad(logprobs.sum(), x_g)[0]
+                Delta_t = rescale_grad(Delta_t, clip_scale=100, **kwargs)
+                Delta_t = Delta_t * rho
                     
-            else:
-                Delta_t = torch.zeros_like(x)
-                x0 = self.pred_x0(x, t, cond)
             # Compute guidance on x_{0|t}
             new_x0 = x0.clone().detach()
             
             for _ in range(self.n_iter):
-                if self.mu != 0.0:
-                    new_x0 += mu * self.get_guidance(
-                        new_x0.detach().requires_grad_(), return_logp=True, **kwargs)
+                new_x0 += mu * self.get_guidance(
+                    new_x0.detach().requires_grad_(), cond['state'], return_logp=False, **kwargs)
             Delta_0 = new_x0 - x0
             
             x_prev, logvar = self.solver_update(x, t, x0, index=index)
 
-            mean_coefficient = alpha / alpha_prev
-            std = (1 - mean_coefficient ** 2) ** 0.5
+            alpha = alpha_cumprod / alpha_cumprod_prev
             # predict x_{t-1} using S(zt, hat_epsilon, t), this is also DDIM sampling
-            if index < self.denoising_steps - 1 or recur_step < self.n_recur - 1:
-                x_prev += Delta_t / mean_coefficient ** 0.5 + Delta_0 * alpha_prev ** 0.5
-            x = (mean_coefficient * x_prev + std * torch.randn_like(x_prev))
+            if t[0].item() > 0 or recur_step < self.n_recur - 1:
+                x_prev += Delta_t / (alpha ** 0.5) + Delta_0 * (alpha_cumprod_prev ** 0.5)
+            x = (alpha ** 0.5) * x_prev + ((1 - alpha) ** 0.5) * torch.randn_like(x_prev)
             x = x.detach().requires_grad_(False)
         
         return x_prev, logvar

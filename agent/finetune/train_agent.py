@@ -11,6 +11,7 @@ import hydra
 import logging
 import wandb
 import random
+from torch.utils.tensorboard import SummaryWriter
 
 log = logging.getLogger(__name__)
 from env.gym_utils import make_async
@@ -27,15 +28,18 @@ class TrainAgent:
         np.random.seed(self.seed)
         torch.manual_seed(self.seed)
 
-        # Wandb
+        # Wandb or TensorBoard
         self.use_wandb = cfg.wandb is not None
-        if cfg.wandb is not None:
+        self.tb_writer = None
+        if self.use_wandb:
             wandb.init(
                 entity=cfg.wandb.entity,
                 project=cfg.wandb.project,
                 name=cfg.wandb.run,
                 config=OmegaConf.to_container(cfg, resolve=True),
             )
+        else:
+            self.tb_writer = SummaryWriter(log_dir=cfg.logdir,)
 
         # Make vectorized env
         self.env_name = cfg.env.name
@@ -117,6 +121,39 @@ class TrainAgent:
             if "plotter" in cfg.train
             else None
         )
+    
+    def close(self):
+        if self.tb_writer is not None:
+            self.tb_writer.flush()
+            self.tb_writer.close()
+
+    def log_metrics(self, metrics: dict, step: int, commit: bool = True, prefix: str = ""):
+        """Unified logging interface.
+
+        Args:
+            metrics: dict of metric_name -> value
+            step: global iteration index
+            commit: whether to commit the wandb step (ignored for TB)
+            prefix: optional prefix to prepend to metric names ("train"/"eval")
+        """
+        if prefix:
+            processed = {}
+            for k, v in metrics.items():
+                # avoid double-prefix if user already passed something like train/xxx
+                if k.startswith(prefix + "/"):
+                    processed[k] = v
+                else:
+                    processed[f"{prefix}/{k}"] = v
+            metrics = processed
+        if self.use_wandb:
+            wandb.log(metrics, step=step, commit=commit)
+        elif self.tb_writer is not None:
+            for k, v in metrics.items():
+                try:
+                    self.tb_writer.add_scalar(k.replace(" ", "_"), float(v), step)
+                except Exception:
+                    # silently skip non-numeric values
+                    pass
 
     def run(self):
         pass

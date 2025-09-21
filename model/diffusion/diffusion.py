@@ -51,6 +51,8 @@ class DiffusionModel(nn.Module):
         **kwargs,
     ):
         super().__init__()
+        load_ckpt = kwargs.pop("load_ckpt", True)
+        self.network_path = network_path
         self.device = device
         self.horizon_steps = horizon_steps
         self.obs_dim = obs_dim
@@ -74,19 +76,20 @@ class DiffusionModel(nn.Module):
 
         # Set up models
         self.network = network.to(device)
-        if network_path is not None:
-            checkpoint = torch.load(
-                network_path, map_location=device, weights_only=True
+        if load_ckpt:
+            if network_path is not None:
+                checkpoint = torch.load(
+                    network_path, map_location=device, weights_only=True
+                )
+                if "ema" in checkpoint:
+                    self.load_state_dict(checkpoint["ema"], strict=False)
+                    logging.info("Loaded SL-trained policy from %s", network_path)
+                else:
+                    self.load_state_dict(checkpoint["model"], strict=False)
+                    logging.info("Loaded RL-trained policy from %s", network_path)
+            logging.info(
+                f"Number of network parameters: {sum(p.numel() for p in self.parameters())}"
             )
-            if "ema" in checkpoint:
-                self.load_state_dict(checkpoint["ema"], strict=False)
-                logging.info("Loaded SL-trained policy from %s", network_path)
-            else:
-                self.load_state_dict(checkpoint["model"], strict=False)
-                logging.info("Loaded RL-trained policy from %s", network_path)
-        logging.info(
-            f"Number of network parameters: {sum(p.numel() for p in self.parameters())}"
-        )
 
         """
         DDPM parameters

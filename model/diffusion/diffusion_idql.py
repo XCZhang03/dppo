@@ -29,13 +29,28 @@ class IDQLDiffusion(RWRDiffusion):
         critic_v,
         **kwargs,
     ):
-        super().__init__(network=actor, **kwargs)
+        super().__init__(network=actor, load_ckpt=False, **kwargs)
         self.critic_q = critic_q.to(self.device)
         self.target_q = copy.deepcopy(critic_q)
         self.critic_v = critic_v.to(self.device)
-
         # assign actor
         self.actor = self.network
+        
+        if self.network_path is not None:
+            checkpoint = torch.load(
+                self.network_path, map_location=self.device, weights_only=True
+            )
+            if "ema" in checkpoint:
+                self.load_state_dict(checkpoint["ema"], strict=False)
+                logging.info("Loaded SL-trained policy from %s", self.network_path)
+            else:
+                self.load_state_dict(checkpoint["model"], strict=False)
+                logging.info("Loaded RL-trained policy from %s", self.network_path)
+        logging.info(
+            f"Number of network parameters: {sum(p.numel() for p in self.parameters())}"
+        )
+
+        
 
     # ---------- RL training ----------#
 
@@ -140,7 +155,7 @@ class IDQLDiffusion(RWRDiffusion):
 
         # for eval, use less noisy samples --- there is still DDPM noise, but final action uses small min_sampling_std
         samples = super(IDQLDiffusion, self).forward(
-            {"state": cond_repeat},
+            {"state": cond_repeat} if num_sample > 1 else cond,
             deterministic=deterministic,
         )
         _, H, A = samples.shape

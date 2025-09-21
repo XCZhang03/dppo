@@ -422,17 +422,17 @@ class TrainPPOImgDiffusionAgent(TrainPPODiffusionAgent):
                     log.info(
                         f"eval: success rate {success_rate:8.4f} | avg episode reward {avg_episode_reward:8.4f} | avg best reward {avg_best_reward:8.4f}"
                     )
-                    if self.use_wandb:
-                        wandb.log(
-                            {
-                                "success rate - eval": success_rate,
-                                "avg episode reward - eval": avg_episode_reward,
-                                "avg best reward - eval": avg_best_reward,
-                                "num episode - eval": num_episode_finished,
-                            },
-                            step=self.itr,
-                            commit=False,
-                        )
+                    self.log_metrics(
+                        {
+                            "success_rate": success_rate,
+                            "avg_episode_reward": avg_episode_reward,
+                            "avg_best_reward": avg_best_reward,
+                            "num_episodes": num_episode_finished,
+                        },
+                        step=self.itr,
+                        commit=False,
+                        prefix="eval",
+                    )
                     run_results[-1]["eval_success_rate"] = success_rate
                     run_results[-1]["eval_episode_reward"] = avg_episode_reward
                     run_results[-1]["eval_best_reward"] = avg_best_reward
@@ -440,30 +440,28 @@ class TrainPPOImgDiffusionAgent(TrainPPODiffusionAgent):
                     log.info(
                         f"{self.itr}: step {cnt_train_step:8d} | loss {loss:8.4f} | pg loss {pg_loss:8.4f} | value loss {v_loss:8.4f} | bc loss {bc_loss:8.4f} | reward {avg_episode_reward:8.4f} | eta {eta:8.4f} | t:{time:8.4f}"
                     )
-                    if self.use_wandb:
-                        wandb.log(
-                            {
-                                "total env step": cnt_train_step,
-                                "loss": loss,
-                                "pg loss": pg_loss,
-                                "value loss": v_loss,
-                                "bc loss": bc_loss,
-                                "eta": eta,
-                                "approx kl": approx_kl,
-                                "ratio": ratio,
-                                "clipfrac": np.mean(clipfracs),
-                                "explained variance": explained_var,
-                                "avg episode reward - train": avg_episode_reward,
-                                "num episode - train": num_episode_finished,
-                                "diffusion - min sampling std": diffusion_min_sampling_std,
-                                "actor lr": self.actor_optimizer.param_groups[0]["lr"],
-                                "critic lr": self.critic_optimizer.param_groups[0][
-                                    "lr"
-                                ],
-                            },
-                            step=self.itr,
-                            commit=True,
-                        )
+                    self.log_metrics(
+                        {
+                            "total_env_step": cnt_train_step,
+                            "loss": loss,
+                            "pg_loss": pg_loss,
+                            "value_loss": v_loss,
+                            "bc_loss": bc_loss,
+                            "eta": eta,
+                            "approx_kl": approx_kl,
+                            "ratio": ratio,
+                            "clipfrac": np.mean(clipfracs),
+                            "explained_variance": explained_var,
+                            "avg_episode_reward": avg_episode_reward,
+                            "num_episodes": num_episode_finished,
+                            "diffusion/min_sampling_std": diffusion_min_sampling_std,
+                            "lr/actor": self.actor_optimizer.param_groups[0]["lr"],
+                            "lr/critic": self.critic_optimizer.param_groups[0]["lr"],
+                        },
+                        step=self.itr,
+                        commit=True,
+                        prefix="train",
+                    )
                     run_results[-1]["train_episode_reward"] = avg_episode_reward
                 with open(self.result_path, "wb") as f:
                     pickle.dump(run_results, f)

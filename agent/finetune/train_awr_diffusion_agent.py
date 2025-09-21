@@ -358,17 +358,19 @@ class TrainAWRDiffusionAgent(TrainAgent):
                     log.info(
                         f"eval: success rate {success_rate:8.4f} | avg episode reward {avg_episode_reward:8.4f} | avg best reward {avg_best_reward:8.4f}"
                     )
-                    if self.use_wandb:
-                        wandb.log(
-                            {
-                                "success rate - eval": success_rate,
-                                "avg episode reward - eval": avg_episode_reward,
-                                "avg best reward - eval": avg_best_reward,
-                                "num episode - eval": num_episode_finished,
-                            },
-                            step=self.itr,
-                            commit=False,
-                        )
+                    self.log_metrics(
+                        {
+                            "success_rate": success_rate,
+                            "avg_episode_reward": avg_episode_reward,
+                            "avg_best_reward": avg_best_reward,
+                            "num_episodes": num_episode_finished,
+                            "lr/actor": self.actor_optimizer.param_groups[0]["lr"],
+                            "lr/critic": self.critic_optimizer.param_groups[0]["lr"],
+                        },
+                        step=self.itr,
+                        commit=False,
+                        prefix="eval",
+                    )
                     run_results[-1]["eval_success_rate"] = success_rate
                     run_results[-1]["eval_episode_reward"] = avg_episode_reward
                     run_results[-1]["eval_best_reward"] = avg_best_reward
@@ -376,18 +378,20 @@ class TrainAWRDiffusionAgent(TrainAgent):
                     log.info(
                         f"{self.itr}: step {cnt_train_step:8d} | loss actor {loss_actor:8.4f} | reward {avg_episode_reward:8.4f} | t:{time:8.4f}"
                     )
-                    if self.use_wandb:
-                        wandb.log(
-                            {
-                                "total env step": cnt_train_step,
-                                "loss - actor": loss_actor,
-                                "loss - critic": loss_critic,
-                                "avg episode reward - train": avg_episode_reward,
-                                "num episode - train": num_episode_finished,
-                            },
-                            step=self.itr,
-                            commit=True,
-                        )
+                    self.log_metrics(
+                        {
+                            "total_env_step": cnt_train_step,
+                            "loss/actor": float(loss_actor),
+                            "loss/critic": float(loss_critic),
+                            "avg_episode_reward": avg_episode_reward,
+                            "num_episodes": num_episode_finished,
+                            "lr/actor": self.actor_optimizer.param_groups[0]["lr"],
+                            "lr/critic": self.critic_optimizer.param_groups[0]["lr"],
+                        },
+                        step=self.itr,
+                        commit=True,
+                        prefix="train",
+                    )
                     run_results[-1]["train_episode_reward"] = avg_episode_reward
                 with open(self.result_path, "wb") as f:
                     pickle.dump(run_results, f)
